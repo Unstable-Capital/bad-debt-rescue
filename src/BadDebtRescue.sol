@@ -147,8 +147,10 @@ contract BadDebtRescue is IMorphoFlashLoanCallback {
         } else {
             uint256 remainDebt = _toAssetsUp(
                 uint256(borrowShares) - sharesToRepay, totalBorrowAssets, totalBorrowShares);
+            // Small buffer (1 unit) for rounding during interest accrual in callback
             uint256 minColl = (remainDebt * scale * 1e18 + oraclePrice * mp.lltv - 1)
                             / (oraclePrice * mp.lltv);
+            minColl += 1;
             collateralToFree = minColl >= uint256(collateral) ? 0 : uint256(collateral) - minColl;
         }
 
