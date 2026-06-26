@@ -145,8 +145,63 @@ contract BadDebtRescueTest is Test {
         assertTrue(gotS > 0, "supplier got nothing");
     }
 
-    /// Underwater revert
-    function test_underwater_reverts() public {
+    /// Vault supplier: Case B — borrower larger, partial unwind
+    function test_vaultSupplier_borrowerLarger() public {
+        (,, uint128 tba, uint128 tbs,,) = morpho.market(marketId);
+
+        // Borrower authorizes full
+        vm.prank(BORROWER);
+        IMorpho(MORPHO_ADDR).setAuthorization(address(rescue), true);
+        vm.prank(BORROWER);
+        rescue.authorizeBorrower(marketId, type(uint256).max);
+
+        // Supplier approves only ~$10K of vault shares (borrower has ~$164K debt)
+        uint256 supplierVaultBal = IERC20(VAULT).balanceOf(SUPPLIER_VAULT);
+        uint256 partialShares = supplierVaultBal / 100; // ~$10K
+        vm.prank(SUPPLIER_VAULT);
+        IERC20(VAULT).approve(address(rescue), partialShares);
+
+        uint256 avltB = IERC20(AVLT).balanceOf(BORROWER);
+        uint256 avltS = IERC20(AVLT).balanceOf(SUPPLIER_VAULT);
+
+        rescue.rescueVault(mp, BORROWER, SUPPLIER_VAULT, VAULT, partialShares);
+
+        uint256 gotB = IERC20(AVLT).balanceOf(BORROWER) - avltB;
+        uint256 gotS = IERC20(AVLT).balanceOf(SUPPLIER_VAULT) - avltS;
+
+        console.log("=== Vault: borrower larger (partial) ===");
+        console.log("Borrower got:", gotB / 1e6, "AVLT (partial equity)");
+        console.log("Supplier got:", gotS / 1e6, "AVLT");
+
+        // Borrower should have remaining position
+        (, uint128 bsRemain, uint128 cRemain) = morpho.position(marketId, BORROWER);
+        assertTrue(bsRemain > 0, "debt should remain");
+        assertTrue(cRemain > 0, "collateral should remain");
+        uint256 remainDebt = uint256(bsRemain) * uint256(tba) / uint256(tbs);
+        console.log("Remaining:", uint256(cRemain) / 1e6, "AVLT, debt:", remainDebt / 1e6);
+    }
+
+    /// Vault supplier: Case C — underwater revert
+    function test_vaultSupplier_underwater_reverts() public {
+        vm.prank(BORROWER);
+        IMorpho(MORPHO_ADDR).setAuthorization(address(rescue), true);
+        vm.prank(BORROWER);
+        rescue.authorizeBorrower(marketId, type(uint256).max);
+
+        uint256 supplierVaultBal = IERC20(VAULT).balanceOf(SUPPLIER_VAULT);
+        vm.prank(SUPPLIER_VAULT);
+        IERC20(VAULT).approve(address(rescue), supplierVaultBal);
+
+        // Mock oracle to make borrower underwater
+        vm.mockCall(MORPHO_ORACLE, abi.encodeWithSignature("price()"),
+            abi.encode(uint256(500000000000000000000000000000000000)));
+
+        vm.expectRevert(BadDebtRescue.BorrowerUnderwater.selector);
+        rescue.rescueVault(mp, BORROWER, SUPPLIER_VAULT, VAULT, 0);
+    }
+
+    /// Direct supplier: Case C — underwater revert
+    function test_directSupplier_underwater_reverts() public {
         address supplier = makeAddr("supplier");
         deal(USDT0, supplier, 200_000e6);
         vm.startPrank(supplier);
