@@ -110,6 +110,41 @@ contract BadDebtRescueTest is Test {
         console.log("Remaining: %s AVLT / $%s debt", uint256(cRemain)/1e6, remainDebt/1e6);
     }
 
+    /// Vault supplier: full unwind via forceDeallocate
+    function test_vaultSupplier() public {
+        (, uint128 bs, uint128 coll) = morpho.position(marketId, BORROWER);
+
+        // Borrower authorizes
+        vm.prank(BORROWER);
+        IMorpho(MORPHO_ADDR).setAuthorization(address(rescue), true);
+        vm.prank(BORROWER);
+        rescue.authorizeBorrower(marketId, type(uint256).max);
+
+        // Supplier approves vault shares
+        uint256 supplierVaultBal = IERC20(VAULT).balanceOf(SUPPLIER_VAULT);
+        vm.prank(SUPPLIER_VAULT);
+        IERC20(VAULT).approve(address(rescue), supplierVaultBal);
+
+        uint256 avltB = IERC20(AVLT).balanceOf(BORROWER);
+        uint256 avltS = IERC20(AVLT).balanceOf(SUPPLIER_VAULT);
+
+        rescue.rescueVault(mp, BORROWER, SUPPLIER_VAULT, VAULT, 0);
+
+        uint256 gotB = IERC20(AVLT).balanceOf(BORROWER) - avltB;
+        uint256 gotS = IERC20(AVLT).balanceOf(SUPPLIER_VAULT) - avltS;
+
+        console.log("=== Vault supplier ===");
+        console.log("Borrower got:", gotB / 1e6, "AVLT");
+        console.log("Supplier got:", gotS / 1e6, "AVLT");
+        console.log("Total:", (gotB + gotS) / 1e6, "AVLT");
+
+        (, uint128 bsAfter, uint128 cAfter) = morpho.position(marketId, BORROWER);
+        assertEq(uint256(bsAfter), 0, "debt should be 0");
+        assertEq(uint256(cAfter), 0, "collateral should be 0");
+        assertTrue(gotB > 0, "borrower got nothing");
+        assertTrue(gotS > 0, "supplier got nothing");
+    }
+
     /// Underwater revert
     function test_underwater_reverts() public {
         address supplier = makeAddr("supplier");

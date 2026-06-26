@@ -15,6 +15,7 @@ interface IERC20 {
 
 interface IERC4626 {
     function redeem(uint256 shares, address receiver, address owner) external returns (uint256);
+    function withdraw(uint256 assets, address receiver, address owner) external returns (uint256);
     function convertToAssets(uint256 shares) external view returns (uint256);
 }
 
@@ -203,9 +204,21 @@ contract BadDebtRescue is IMorphoFlashLoanCallback {
             // Direct supplier: morpho.withdraw on their behalf
             MORPHO.withdraw(mp, debtToRepay, 0, supplier, address(this));
         } else {
-            // Vault supplier: vault.redeem → adapter.deallocate → morpho.withdraw
+            // Vault supplier path:
+            // 1. Pull vault shares from supplier
             IERC20(vault).transferFrom(supplier, address(this), vaultSharesToRedeem);
-            IERC4626(vault).redeem(vaultSharesToRedeem, address(this), address(this));
+            // 2. forceDeallocate: pulls USDT from Morpho via adapter into vault
+            bytes memory marketData = abi.encode(
+                mp.loanToken, mp.collateralToken, mp.oracle, mp.irm, mp.lltv
+            );
+            address adapter = _getAdapter(vault);
+            (bool ok,) = vault.call(abi.encodeWithSelector(
+                bytes4(0xe4d38cd8), // forceDeallocate(address,bytes,uint256,address)
+                adapter, marketData, debtToRepay, address(this)
+            ));
+            require(ok, "forceDeallocate failed");
+            // 3. withdraw: burns our vault shares, sends USDT to us
+            IERC4626(vault).withdraw(debtToRepay, address(this), address(this));
         }
 
         // Step 4: Flash loan pulls D from us via safeTransferFrom (we have D from step 3)
@@ -214,6 +227,14 @@ contract BadDebtRescue is IMorphoFlashLoanCallback {
         if (excess > 0) {
             IERC20(mp.loanToken).transfer(address(MORPHO), excess);
         }
+    }
+
+    function _getAdapter(address vault) internal view returns (address) {
+        (bool ok, bytes memory ret) = vault.staticcall(
+            abi.encodeWithSignature("adapters(uint256)", uint256(0))
+        );
+        require(ok && ret.length >= 32, "no adapter");
+        return abi.decode(ret, (address));
     }
 
     function _id(MarketParams memory mp) internal pure returns (Id) {
